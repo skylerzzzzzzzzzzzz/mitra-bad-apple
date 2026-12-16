@@ -84,6 +84,17 @@ class MappingTest(unittest.TestCase):
         placed = [x for x in live_of_cell if x >= 0]
         self.assertEqual(len(placed), len(set(placed)))
 
+    def test_default_calibration_places_question_mark_key(self):
+        named = list(ev.LAYOUT_CELLS)
+        codes = [None] * ev.LIVE_SLOTS
+        slots = [s for s in range(ev.LIVE_SLOTS) if s != 100][:len(named)]
+        for slot, code in zip(slots, named):
+            codes[slot] = code
+        codes[100] = "Intl1"
+        live_of_cell, guessed, _ = ev.build_mapping(codes)
+        self.assertEqual(live_of_cell[96], 100)
+        self.assertEqual(guessed, [])
+
     def test_invalid_calibration_is_ignored(self):
         _, _, free = ev.build_mapping(self.codes)
         live_of_cell, guessed, _ = ev.build_mapping(

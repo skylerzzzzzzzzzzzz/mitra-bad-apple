@@ -44,7 +44,8 @@ class Calibrator:
         self.calibration = {int(k): int(v) for k, v in load_calibration().items()}
         live_of_cell, guessed, free = ev.build_mapping(codes, self.calibration)
         self.candidates = sorted(c for c in free if live_of_cell[c] in guessed)
-        self.queue = list(guessed)
+        # named keys first, the 8 vendor entries (extra LEDs under wide keys) last
+        self.queue = sorted(guessed, key=lambda slot: codes[slot].startswith("Vendor"))
         self.cells: dict[int, tuple[float, float, float, float]] = {}
         self.done = 0
 

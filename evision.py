@@ -17,7 +17,8 @@ iefedev/OpenEVision docs/PROTOCOL.md:
 The LED geometry is 21 columns x 6 rows = 126 LEDs; custom (flash) color order
 is row * 21 + col. The live order is the keyboard's key table: 128 entries,
 entry index == live slot. 105 entries map to cells through the key table's key
-codes and LAYOUT; the rest are calibrated once with tools/calibrate.py.
+codes and LAYOUT; one unlabelled visible LED (the ABNT2 "?" key) comes from
+DEFAULT_CALIBRATION, the rest of the unknown slots light nothing on this board.
 """
 from __future__ import annotations
 
@@ -95,6 +96,11 @@ _MEDIA = {0xB5: "NextTrack", 0xB6: "PrevTrack", 0xB7: "Stop", 0xCD: "PlayPause",
 
 LAYOUT_CELLS = {code: r * COLS + c for r, row in enumerate(LAYOUT) for c, code in enumerate(row) if code}
 
+# ABNT2 Mitra (320f:5000): of the 21 cells without a named key, only one has a
+# visible LED -- the "?" key (live slot 100, "Intl1" entry) at row 4, col 12,
+# between "/" and right Shift. The other 20 unknown slots light nothing.
+DEFAULT_CALIBRATION = {"100": 96}
+
 
 class EvisionError(RuntimeError):
     pass
@@ -150,6 +156,7 @@ def build_mapping(codes, calibration=None):
     the cells without a named key (valid targets for calibration).
     calibration maps live slot -> cell (as saved by tools/calibrate.py).
     """
+    calibration = {**DEFAULT_CALIBRATION, **(calibration or {})}
     live_of_cell = [-1] * LED_COUNT
     unresolved: list[int] = []
     for slot, code in enumerate(codes):
@@ -163,7 +170,7 @@ def build_mapping(codes, calibration=None):
     free_cells = [c for c in range(LED_COUNT) if c not in LAYOUT_CELLS.values()]
 
     calibrated = {}
-    for str_slot, cell in (calibration or {}).items():
+    for str_slot, cell in calibration.items():
         slot, cell = int(str_slot), int(cell)
         if (0 <= slot < LIVE_SLOTS and cell in free_cells and live_of_cell[cell] < 0
                 and slot in unresolved):

@@ -35,9 +35,8 @@ Legend: `[x]` done and tested for real, `[~]` written but not tested for real,
 - [x] OpenRGB path (`openrgb_sdk.py`, `tools/fake_openrgb.py`) deleted; the app
   no longer needs an OpenRGB server.
 - [x] Key table decode: layout codes 105 cells from `LAYOUT` (OpenEVision
-  21-col table); 13 non-layout codes (intl/media/vendor) + 8 vendor entries
-  are unresolved -> placed on the 21 unnamed cells by order (guessed) until
-  calibrated.
+  21-col table); 21 unresolved live slots remain (7 intl, 0x31, numpad comma,
+  4 media, 8 vendor).
 
 ## Desktop app (`app.py`, Tkinter)
 
@@ -55,20 +54,25 @@ Legend: `[x]` done and tested for real, `[~]` written but not tested for real,
   no errors. Live read-back is not possible over HID (visual check is the user's).
 - [x] App closes with `0x13` (end live) and closes the HID handle.
 
-## Calibration of the 21 unnamed LEDs
+## LED map calibration (ABNT2 Mitra)
 
-- [x] `tools/calibrate.py` (Tk): lights each uncalibrated live slot white,
-  shows the 21 candidate cells highlighted, saves `layout.json` per click.
-  Launched on Windows: shows "LED 1 of 21", 21 highlighted cells, buttons
-  fit; not clicked yet (needs the user).
-- [x] `build_mapping(codes, calibration)` applies saved overrides; tests cover
-  overrides and ignoring invalid ones.
-- [ ] User runs `python tools/calibrate.py` once (app closed), 21 clicks on
-  the cells where each LED lit; restart the app afterwards.
+- [x] Hardware probing on the board (user reports the lit key for slot sets):
+  lighting all 21 unresolved live slots lit exactly ONE visible key: the `?`
+  key; lighting slot 100 ("Intl1" entry) alone lit the same `?` key. The other
+  20 unresolved slots light nothing (internal entries without a visible LED).
+- [x] `DEFAULT_CALIBRATION = {"100": 96}` in `evision.py`: `?` key LED at row
+  4, col 12 of the 21x6 grid (between `/` and right Shift, matching its
+  key-table position between Slash and ShiftRight). Remaining 20 invisible
+  slots are paired with the remaining free cells (harmless).
+- [x] `tools/calibrate.py` (Tk) kept for other boards / overriding: lights each
+  uncalibrated live slot white and saves `layout.json` per cell click (launched
+  on Windows; first click during probing saved a bogus `7 -> 112` entry, deleted).
+- [x] `build_mapping(codes, calibration)` merges defaults + calibration; tests
+  cover overrides, invalid entries and the default `?`-key placement.
 
 ## Tests (`tests/test_core.py`)
 
-- [x] 21 tests pass on Windows (Python 3.14.9, hidapi 0.16.0) and Arch VM
+- [x] 22 tests pass on Windows (Python 3.14.9, hidapi 0.16.0) and Arch VM
   (Python 3.14.10, python-hidapi 0.14.0): channel order (6 permutations, GRB),
   layout shape (6x21, 105 named cells), key table decode (named/mod/media/Fn/
   vendor/empty), mapping named cells + guesses + calibration overrides +

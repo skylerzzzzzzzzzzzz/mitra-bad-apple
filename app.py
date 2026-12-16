@@ -606,9 +606,6 @@ class App:
                 self.live_of_cell = live_of_cell
                 self.set_status(f"● {kb.name} — {ev.LED_COUNT} LEDs", OK)
                 self._push(self.current_mask(), force=True)
-                if guessed and self.frames is None:
-                    self.set_msg(f"Keyboard connected. {len(guessed)} LEDs use guessed positions — "
-                                 "run tools/calibrate.py once for exact placement.")
             elif kind == "connect_failed":
                 self.connect_inflight = False
                 self.next_connect = time.monotonic() + RECONNECT_S

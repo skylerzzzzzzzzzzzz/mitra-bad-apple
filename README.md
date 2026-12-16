@@ -9,7 +9,7 @@ Desktop app that plays Bad Apple!! on a Redragon Mitra RGB keyboard (EVision `32
 - **FPS** — 5 / 8 / 10 / 12 / 15 / 20 / 24 / 30 (default 15). Frames are paced by a wall clock and dropped when behind; unchanged frames send nothing.
 - **Video** — ffmpeg decodes the file into 21x6 binary frames; Play / Pause / Restart, timer, frame counter.
 - **Timeline** — evenly spaced frame thumbnails, playhead and progress bar.
-- **LED grid** — 21 columns x 6 rows = 126 LEDs (the firmware's own grid: custom order `row * 21 + col`). 105 cells are placed from the keyboard's key table plus the published EVision layout; the remaining 21 cells (ABNT2 extra keys and gap LEDs) use guessed positions until you run the calibration tool once.
+- **LED grid** — 21 columns x 6 rows (the firmware's own grid: custom order `row * 21 + col`). 105 cells come from the keyboard's key table plus the published EVision layout, and the ABNT2 `?` key LED (live slot 100) is built in; the other 20 cells without a named key drive no visible LED on this board.
 
 ## Requirements
 
@@ -30,13 +30,9 @@ python app.py                      # reloads the last video from config.json
 python app.py media/bad_apple.mp4
 ```
 
-## Calibrate the LED map (one time, ABNT2 boards)
+## LED map / calibration
 
-```sh
-python tools/calibrate.py          # close the app first
-```
-
-Lights each of the 21 unplaced LEDs in white and asks you to click the grid cell where it lit up (21 clicks); results go to `layout.json`. Restart the app afterwards.
+For the ABNT2 Mitra the LED map is complete out of the box: 105 named cells plus the `?` key LED (`DEFAULT_CALIBRATION` in `evision.py`); the remaining 20 unlabelled live slots light nothing. `python tools/calibrate.py` (app closed) is only needed on a different keyboard sharing the same VID:PID: it lights each unplaced live slot white and asks you to click the grid cell where it lit; results go to `layout.json` (loaded on connect, restart the app).
 
 ## Tests and hardware-free run
 
