@@ -6,106 +6,108 @@ Legend: `[x]` done and tested for real, `[~]` written but not tested for real,
 
 ## Hardware identification
 
-- [x] Keyboard enumerates as `320F:5000` "EVision Keyboard" (manufacturer
-  Evision, USB rev `1.07`), PID shared by several Redragon models (K580, K585,
-  later Mitra/K551 revisions). Verified from Windows PnP properties
-  (`BusReportedDeviceDesc`, HardwareIds) and OpenRGB's device list.
-- [x] Controller family: OpenRGB `EVisionKeyboardController` (VID `0x320F`,
-  HID usage page `0xFF1C`), not `EVisionV2KeyboardController`. Verified from
-  OpenRGB `*Detect.cpp` sources.
-- [x] Matrix layout from the SDK (`zone.matrix_map`): 23 columns x 6 rows =
-  138 cells; 104 cells hold LED indices (the 104 keys), 34 gaps; the zone has
-  126 LEDs, so 22 LED indices are outside the matrix (unmapped, stay background).
-- [x] Per-key colors work through OpenRGB: active mode `Custom`, per-LED update
-  accepted; state read back from the SDK matched the intended pattern (60 white
-  cells on black). Physical result confirmed by the user (web prototype test).
-- [x] User reports the board's LED order is GRB (green/red swapped against
-  standard RGB) and is not sure whether it is constant. The app therefore
-  applies a configurable channel order (default GRB) before sending.
+- [x] Keyboard enumerates as `320F:5000` "EVision Keyboard" (product "RGB
+  Keyboard", manufacturer Evision, USB rev `1.07`), ABNT2 layout (user
+  confirmed), 107 keys. Vendor HID collection: interface 1, usage page
+  `0xFF1C`, usage `0x92`, report id 4, 63-byte in/out reports.
+- [x] Controller family: `EVisionKeyboardController` (layout 1: config header
+  at 0, key table at `0xC0`, 128 entries x 3 bytes, 126 LEDs).
+- [x] Key table read from the board (cmd 0x05 @0xC0, 384 bytes): 106 keys
+  (incl. 7 international usages `0x87-0x8B, 0x90, 0x91`, `0x31`, numpad comma),
+  7 modifiers, 4 media usages, Fn, 8 vendor entries `d0 a2 01..08`, 2 empty
+  slots -> 126 non-empty entries = 126 LED slots.
+- [x] LED grid is 21 x 6 = 126 LEDs (custom color order `row * 21 + col`):
+  OpenRGB's published 23x6 map (104 cells, 34 gaps) is not the LED grid and
+  drops 22 LEDs; the app now uses the real 21x6 grid.
+- [x] Live (RAM) colors, command `0x12`, work on this board: a hold with all
+  128 slots set made every key light in one color (user confirmed), writes
+  ACK with status 0.
+- [x] Channel order GRB confirmed by the user ("grb ta certo"); default GRB.
 
-## Transport: OpenRGB SDK
+## Transport: direct vendor HID (OpenRGB removed)
 
-- [x] OpenRGB runs on the Windows host with the SDK server on
-  `127.0.0.1:6742`; keyboard is device 1 (`EVision Keyboard 320F:5000`).
-- [x] `openrgb_sdk.py`: own stdlib client (protocol 4) — handshake, controller
-  discovery incl. matrix parse, `set_custom_mode`, `update_leds`. Checked
-  against the live server (3 controllers parsed identically to
-  `openrgb-python`: EVision 126 LEDs 6x23; mouse 1 LED; ASUS board 5 LEDs).
-- `UpdateLEDs` payload as sent: header (dev, 1050, size) + data
-  `u32 size | u16 count | count * (r, g, b, 0)`.
+- [x] `evision.py`: hidapi transport, 64-byte packet build with 16-bit
+  checksum, request/reply matching on cmd+offset, config read/write, key table
+  read, Custom mode switch (one 8-byte config write only when mode != 0x14),
+  live colors with changed-56-byte-chunk deltas, keepalive, end live.
+- [x] No flash writes during playback (command 0x11 writes flash at ~22 ms per
+  packet and would wear it; only `0x12` RAM writes are used).
+- [x] OpenRGB path (`openrgb_sdk.py`, `tools/fake_openrgb.py`) deleted; the app
+  no longer needs an OpenRGB server.
+- [x] Key table decode: layout codes 105 cells from `LAYOUT` (OpenEVision
+  21-col table); 13 non-layout codes (intl/media/vendor) + 8 vendor entries
+  are unresolved -> placed on the 21 unnamed cells by order (guessed) until
+  calibrated.
 
-## Desktop app (`app.py`, Tkinter, stdlib only)
+## Desktop app (`app.py`, Tkinter)
 
-- [x] UI: header with connection status, two color swatches + hex labels with
-  the native color chooser, channel-order dropdown, 23x6 live matrix preview,
-  Open video… / Play-Pause / Restart, timer, frame counter, timeline with
-  frame thumbnails + playhead + progress bar, message line. Checked visually on
-  Windows (screenshots) and on Arch Plasma in the VM — same layout, single font
-  size, no clipped text.
-- [x] Playback: wall-clock timer (`t0` + frame index), drop-frame when behind,
-  push capped at 15 fps (`MAX_FPS`), pause/resume/restart/finish states.
-- [x] Video pipeline: ffmpeg `scale=W:H:flags=area` -> gray rawvideo ->
-  threshold 128 -> bitmask per frame; 6569 frames / 30 fps / 3:38 for the test
-  file; decode takes 0.6 s on Windows. Bad Apple file is not committed
-  (`*.mp4` gitignored), lives in `media/bad_apple.mp4`.
-- [x] Timeline thumbnails: evenly spaced frame masks (`video.sample_indices`),
-  drawn as mini-matrices in the current colors, redrawn on color/order change
-  and resize; playhead/progress updated per frame.
-- [x] Config persisted in `config.json` (gitignored): `fg`, `bg`,
-  `channel_order`, `video`.
-- [x] Color path verified without the dialog: config `fg=#ff0000`, GRB -> SDK
-  read-back histogram `(0,255,0) x66 / (0,0,0) x60` — red is transmitted as
-  (0,255,0), as required by the GRB wiring.
-- [~] Color chooser dialog: opens on Windows ("Pick the foreground (white)
-  color"), Cancel/OK close it; selecting a color swatch inside the dialog via
-  synthetic clicks did not register during the automated session (foreground
-  lock on the native dialog), so the dialog->`_set_color` handoff was not
-  exercised by a real click yet. Needs a human click.
-- Note: on Linux, Tk runs on X11/XWayland and needs the session `DISPLAY` and
-  `XAUTHORITY` (`/run/user/1000/xauth_*` on Plasma Wayland); the app itself
-  needs nothing extra.
+- [x] UI: status pill, color swatches, channel-order dropdown, FPS dropdown
+  (5/8/10/12/15/20/24/30, default 15, persisted), 21x6 preview (all 126 cells,
+  no gaps), Open video / Play / Restart, timer, frame counter, timeline with
+  thumbnails + playhead + progress bar, message line.
+- [x] Delta streaming: buffer = 384 bytes (128 slots x 3); only chunks whose
+  bytes changed vs the last sent buffer are written; identical frames send
+  nothing; while idle the last buffer is re-sent every 0.12 s (keepalive).
+- [x] Playback paced by wall clock with drop-frame; push rate capped by the FPS
+  setting.
+- [x] Verified on Windows at 21x6: loaded 6569 frames, Play/Pause via real
+  click (0:11, frame 333/6569), status `RGB Keyboard 320F:5000 — 126 LEDs`,
+  no errors. Live read-back is not possible over HID (visual check is the user's).
+- [x] App closes with `0x13` (end live) and closes the HID handle.
+
+## Calibration of the 21 unnamed LEDs
+
+- [x] `tools/calibrate.py` (Tk): lights each uncalibrated live slot white,
+  shows the 21 candidate cells highlighted, saves `layout.json` per click.
+  Launched on Windows: shows "LED 1 of 21", 21 highlighted cells, buttons
+  fit; not clicked yet (needs the user).
+- [x] `build_mapping(codes, calibration)` applies saved overrides; tests cover
+  overrides and ignoring invalid ones.
+- [ ] User runs `python tools/calibrate.py` once (app closed), 21 clicks on
+  the cells where each LED lit; restart the app afterwards.
 
 ## Tests (`tests/test_core.py`)
 
-- [x] 10 tests pass on Windows (Python 3.14.9) and in the Arch VM
-  (Python 3.14.10, ~0.4 s): channel-order permutations (6 orders, GRB swap),
-  frame/matrix mapping (`led_bits`, `frame_colors`), EVision matrix shape
-  (104 mapped keys, 22 unmapped), gray threshold, timeline sampling, ffmpeg
-  decode of a generated video, fake-server discovery + `SetCustomMode` +
-  `UpdateLEDs` packet contents (led 0 = GRB-permuted red, 126 colors), wrong
-  color count rejected client-side.
-
-## Verification on real hardware (Windows)
-
-- [x] App launched with `media/bad_apple.mp4`: auto-connected to OpenRGB
-  (`● EVision Keyboard 320F:5000 — 126 LEDs`), loaded 6569 frames, Play click
-  advanced the timer (0:10, frame 303), Pause froze it; SDK read-back mid-play
-  showed `Custom`, 126 LEDs, 53 lit white LEDs.
-- [x] Window geometry trimmed to 980x650 after the first screenshot showed
-  dead space; final screenshot verified (thumbnails readable).
-- [ ] User eyeball check on the board (colors + GRB look right in reality).
+- [x] 21 tests pass on Windows (Python 3.14.9, hidapi 0.16.0) and Arch VM
+  (Python 3.14.10, python-hidapi 0.14.0): channel order (6 permutations, GRB),
+  layout shape (6x21, 105 named cells), key table decode (named/mod/media/Fn/
+  vendor/empty), mapping named cells + guesses + calibration overrides +
+  invalid calibration ignored, frame mask bits, live buffer construction
+  (slot placement, bg fill, unmapped cells, spare slots), packet layout +
+  checksum, protocol against an in-memory device (key table read, Custom mode
+  write only when needed + begin/end bracket, 7-chunk full send, 0 chunks for
+  identical buffer, 1 chunk for a single changed byte, force resend, refused
+  write raises, end live), video helpers + ffmpeg decode of a generated clip.
 
 ## Verification in the Arch Linux VM (QEMU, Plasma/Wayland)
 
-- [x] Unit tests 10/10 in the VM.
-- [x] Fake SDK server (`tools/fake_openrgb.py`, port 6742) + app launched in
-  the Plasma session (env `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY=wayland-1`,
-  `DISPLAY=:1`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`); app connected
-  (`● EVision Keyboard 320F:5000 — 126 LEDs`), loaded the video.
-- [x] Clicks: `xdotool` on XWayland is blocked by KDE's "Remote Control —
-  xdotool is asking to control input devices" dialog until allowed; the test
-  clicked through a kernel `uinput` absolute tablet (python-evdev) instead.
-  Play click -> 9 s -> Pause click: fake log shows 1 `SetCustomMode` + 108
-  `UpdateLEDs`, 126 LEDs each, 80 distinct frames in 10.0 s (10.5 updates/s),
-  colors only `(0,0,0)` and `(0,255,0)` (red fg with GRB). Screenshot shows
-  timer 0:10 / 3:38, frame 304 / 6569, red frame in the preview, playhead and
-  progress fill moved.
-- [x] Thumbnails, timer, layout readable in the VM screenshot.
+- [x] `python-hidapi` installed (0.14.0); unit tests 21/21 pass.
+- [x] App launches under Plasma/Wayland (X11 via XWayland; needs `DISPLAY` and
+  `XAUTHORITY` from the Xwayland process) and loads the video.
+- [x] `tools/fake_keyboard.py`: virtual EVision keyboard on kernel uhid
+  (report descriptor equal to the real device, ABNT2 key table hex from the
+  board, logs live writes). Creates `/dev/hidraw2`; hidapi enumerates it with
+  `usage_page 0xFF1C`, `usage 0x92`, product "RGB Keyboard".
+- [x] App connected to the fake keyboard (status green), config fg `#ff0000`,
+  GRB, FPS 10: Play/Pause via kernel uinput click (xdotool is blocked by KDE's
+  Remote Control prompt). Fake log after ~6 s: only cmd 0x12 writes (no flash
+  writes), live slot colors `(0,255,0)` x79 + `(0,0,0)` x49 (red permuted to
+  GRB, all 128 slots written, 126 LEDs mapped), changed-only bursts of 2-5
+  chunks during playback (26 delta bursts in 5.6 s on the mostly-static intro)
+  plus 7-chunk keepalive bursts while paused; UI paused at 0:07, frame 214/6569.
+
+## Removed / superseded
+
+- Web prototype (`server.py`, `ui.html`), OpenRGB SDK client and fake OpenRGB
+  server removed; git history keeps them. PROGRESS/ROADMAP/README in English
+  per the user's request for this repo.
 
 ## Limits
 
-- Frame rate is bounded by the keyboard firmware; target 12-15 fps, 30 fps is
-  not expected from the stream.
-- Playback resolution is the 23x6 LED matrix.
-- Bad Apple video file is not committed (copyright); `*.mp4` is gitignored.
-- Web prototype (`server.py`, `ui.html`) removed — git history keeps it.
+- Live colors are RAM-only: the keyboard drops them when idle, hence the
+  0.12 s keepalive (7 packets) even while paused.
+- Resolution 21x6, max 30 fps, pacing is wall-clock with dropped frames.
+- On Linux the app needs read/write access to the hidraw node (udev rule in
+  README); not tested against a physical EVision keyboard on Linux (only
+  against the uhid fake; the Windows host has the real board).
+- 21 of 126 cells use guessed positions until calibrated.

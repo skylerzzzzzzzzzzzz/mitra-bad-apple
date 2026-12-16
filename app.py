@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Mitra Bad Apple: desktop control panel and player.
 
-Lets you pick the foreground/background colors, channel order and video, then
-streams the video frame by frame to an EVision keyboard through a running
-OpenRGB SDK server. Pure standard library + tkinter, so it runs on Windows and
-Linux; ffmpeg is used to decode the video.
+Streams video frames to an EVision keyboard (Redragon Mitra) as per-key colors
+through the vendor HID interface: live/RAM colors (command 0x12), only changed
+56-byte chunks sent, no OpenRGB and no flash writes per frame. Standard library
++ tkinter + hidapi; ffmpeg decodes the video.
 """
 from __future__ import annotations
 
@@ -19,29 +19,31 @@ import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import colorchooser, filedialog, ttk
 
-import openrgb_sdk as sdk
+import evision as ev
 import video
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "config.json"
+CALIBRATION = ROOT / "layout.json"
 MEDIA_DIR = ROOT / "media"
 
-DEFAULTS = {"fg": "#ffffff", "bg": "#000000", "channel_order": "GRB", "video": ""}
+FPS_CHOICES = (5, 8, 10, 12, 15, 20, 24, 30)
+DEFAULTS = {"fg": "#ffffff", "bg": "#000000", "channel_order": "GRB", "fps": 15, "video": ""}
 
-MAX_FPS = 15          # shortcut: cap for the firmware redraw rate, raise if the board keeps up
-TICK_MS = 30
+TICK_MS = 15
+KEEPALIVE_S = 0.12        # the keyboard drops live colors when idle, re-send within this
 RECONNECT_S = 2.0
 
 HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
-# Idle test frame shown before a video is loaded ('#' = foreground, 23x6).
+# Idle test frame shown before a video is loaded ('#' = foreground, 21x6).
 IDLE_PATTERN = (
-    ".......#####...........",
-    ".....###########.......",
-    "....#############......",
-    "....#############......",
-    ".....###########.......",
-    ".......#######.........",
+    "........#####........",
+    "......#########......",
+    ".....###########.....",
+    ".....###########.....",
+    "......#########......",
+    "........#####........",
 )
 
 BG = "#0b0d10"
@@ -81,7 +83,14 @@ def load_config() -> dict:
         if key in ("fg", "bg"):
             value = norm_hex(value) or default
         elif key == "channel_order":
-            value = value if value in sdk.CHANNEL_ORDERS else default
+            value = value if value in ev.CHANNEL_ORDERS else default
+        elif key == "fps":
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                value = default
+            if value not in FPS_CHOICES:
+                value = default
         cfg[key] = value
     return cfg
 
@@ -93,28 +102,24 @@ def save_config(cfg: dict) -> None:
         pass
 
 
+def load_calibration() -> dict:
+    try:
+        return json.loads(CALIBRATION.read_text(encoding="utf-8")).get("calibration", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def fmt_time(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def pick_controller(controllers: list[sdk.Controller]) -> sdk.Controller | None:
-    """Prefer an EVision matrix controller, then any matrix controller."""
-    matrix_ones = [c for c in controllers if c.matrix and c.cols and c.rows]
-    for ctrl in matrix_ones:
-        if "evision" in ctrl.name.lower():
-            return ctrl
-    return matrix_ones[0] if matrix_ones else None
-
-
 class App:
-    def __init__(self, root: tk.Tk, host: str = "127.0.0.1", port: int = 6742,
-                 video_path: str | None = None):
+    def __init__(self, root: tk.Tk, video_path: str | None = None):
         self.root = root
-        self.host = host
-        self.port = port
         self.cfg = load_config()
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        self.fps = int(self.cfg["fps"])
 
         family, mono = self._pick_fonts()
         self.font = tkfont.Font(family=family, size=FONT_SIZE)
@@ -123,11 +128,8 @@ class App:
 
         self.fg = hex_to_rgb(self.cfg["fg"])
         self.bg = hex_to_rgb(self.cfg["bg"])
-        self.fg_perm = sdk.permute_color(self.fg, self.cfg["channel_order"])
-        self.bg_perm = sdk.permute_color(self.bg, self.cfg["channel_order"])
-
-        # Preview layout until a real controller is connected.
-        self.layout = sdk.Controller(-1, "EVision preview", 126, sdk.KNOWN_EVISION_MATRIX, "Keyboard")
+        self.fg_perm = ev.permute_color(self.fg, self.cfg["channel_order"])
+        self.bg_perm = ev.permute_color(self.bg, self.cfg["channel_order"])
 
         self.frames: video.Frames | None = None
         self.video_path: str = ""
@@ -137,8 +139,8 @@ class App:
         self.last_push = 0.0
         self.loading = False
 
-        self.client: sdk.OpenRGB | None = None
-        self.ctrl: sdk.Controller | None = None
+        self.kb: ev.EvisionKeyboard | None = None
+        self.live_of_cell: list[int] = []
         self.connect_inflight = False
         self.next_connect = 0.0
         self.events: queue.Queue = queue.Queue()
@@ -183,7 +185,7 @@ class App:
         root.title("Mitra Bad Apple")
         root.configure(bg=BG)
         root.geometry(f"{self._px(980)}x{self._px(650)}")
-        root.minsize(self._px(860), self._px(640))
+        root.minsize(self._px(860), self._px(600))
 
         outer = tk.Frame(root, bg=BG)
         outer.pack(fill="both", expand=True, padx=self._px(18), pady=self._px(14))
@@ -196,12 +198,12 @@ class App:
         self.status_label = tk.Label(header, text="connecting…", bg=BG, fg=MUTED, font=self.font)
         self.status_label.pack(side="right")
 
-        # colors + channel order
+        # colors + channel order + fps
         color_card = self._card(outer)
         color_card.grid(row=1, column=0, sticky="ew", pady=(self._px(12), self._px(10)))
         self.swatch: dict[str, tk.Button] = {}
         self.hex_label: dict[str, tk.Label] = {}
-        for col, (key, title) in enumerate((("fg", "WHITE · FOREGROUND"), ("bg", "BLACK · BACKGROUND"))):
+        for key, title in (("fg", "WHITE · FOREGROUND"), ("bg", "BLACK · BACKGROUND")):
             block = tk.Frame(color_card, bg=CARD)
             block.pack(side="left", padx=self._px(14), pady=self._px(10))
             tk.Label(block, text=title, bg=CARD, fg=MUTED, font=self.font).pack(anchor="w")
@@ -218,9 +220,6 @@ class App:
             self.swatch[key] = swatch
             self.hex_label[key] = label
 
-        order_block = tk.Frame(color_card, bg=CARD)
-        order_block.pack(side="right", padx=self._px(14), pady=self._px(10))
-        tk.Label(order_block, text="CHANNEL ORDER", bg=CARD, fg=MUTED, font=self.font).pack(anchor="w")
         style = ttk.Style(root)
         try:
             style.theme_use("clam")
@@ -240,8 +239,25 @@ class App:
         root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
         root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
         root.option_add("*TCombobox*Listbox.font", self.font)
+
+        right = tk.Frame(color_card, bg=CARD)
+        right.pack(side="right", padx=self._px(14), pady=self._px(10))
+
+        fps_block = tk.Frame(right, bg=CARD)
+        fps_block.pack(side="right", padx=(self._px(14), 0))
+        tk.Label(fps_block, text="FPS", bg=CARD, fg=MUTED, font=self.font).pack(anchor="w")
+        self.fps_var = tk.StringVar(value=str(self.fps))
+        self.fps_box = ttk.Combobox(fps_block, values=[str(v) for v in FPS_CHOICES],
+                                    textvariable=self.fps_var, state="readonly", width=3,
+                                    font=self.font)
+        self.fps_box.pack(anchor="w", pady=(self._px(5), 0))
+        self.fps_box.bind("<<ComboboxSelected>>", self._fps_changed)
+
+        order_block = tk.Frame(right, bg=CARD)
+        order_block.pack(side="right")
+        tk.Label(order_block, text="CHANNEL ORDER", bg=CARD, fg=MUTED, font=self.font).pack(anchor="w")
         self.order_var = tk.StringVar(value=self.cfg["channel_order"])
-        self.order_box = ttk.Combobox(order_block, values=sdk.CHANNEL_ORDERS, textvariable=self.order_var,
+        self.order_box = ttk.Combobox(order_block, values=ev.CHANNEL_ORDERS, textvariable=self.order_var,
                                       state="readonly", width=5, font=self.font)
         self.order_box.pack(anchor="w", pady=(self._px(5), 0))
         self.order_box.bind("<<ComboboxSelected>>", self._order_changed)
@@ -249,8 +265,7 @@ class App:
         # preview card
         preview_card = self._card(outer)
         preview_card.grid(row=2, column=0, sticky="ew")
-        self.preview = tk.Canvas(preview_card, bg=CARD, highlightthickness=0,
-                                 height=self._px(210))
+        self.preview = tk.Canvas(preview_card, bg=CARD, highlightthickness=0, height=self._px(210))
         self.preview.pack(fill="x", padx=self._px(10), pady=self._px(10))
         self.preview.bind("<Configure>", lambda _e: self._layout_preview())
 
@@ -291,7 +306,7 @@ class App:
         self.msg_label = tk.Label(outer, text="", bg=BG, fg=MUTED, font=self.font, anchor="w")
         self.msg_label.grid(row=5, column=0, sticky="ew", pady=(self._px(8), 0))
 
-        self.set_msg("Open a video to start. Colors apply to the keyboard as soon as OpenRGB is connected.")
+        self.set_msg("Open a video to start. Colors go to the keyboard as soon as it is connected.")
 
     # -- messages & status ---------------------------------------------------
     def set_msg(self, text: str, color: str = MUTED) -> None:
@@ -308,8 +323,8 @@ class App:
 
     def _recompute_perms(self) -> None:
         order = self.cfg["channel_order"]
-        self.fg_perm = sdk.permute_color(self.fg, order)
-        self.bg_perm = sdk.permute_color(self.bg, order)
+        self.fg_perm = ev.permute_color(self.fg, order)
+        self.bg_perm = ev.permute_color(self.bg, order)
 
     def _set_color(self, key: str, value: str) -> None:
         hexv = norm_hex(value)
@@ -344,65 +359,54 @@ class App:
         self._render_matrix(mask)
         self._push(mask)
 
-    # -- OpenRGB link --------------------------------------------------------
+    def _fps_changed(self, _event=None) -> None:
+        self.fps = int(self.fps_var.get())
+        self.cfg["fps"] = self.fps
+        save_config(self.cfg)
+
+    # -- keyboard link -------------------------------------------------------
     def _start_connect(self) -> None:
         self.connect_inflight = True
-        host, port = self.host, self.port
+        calibration = load_calibration()
 
         def worker() -> None:
-            client = None
+            kb = None
             try:
-                client = sdk.OpenRGB(host, port, name="mitra-bad-apple", timeout=3.0)
-                ctrl = pick_controller(client.controllers())
-                if ctrl is None:
-                    client.close()
-                    self.events.put(("connect_failed", "no LED matrix controller"))
-                    return
-                client.set_custom_mode(ctrl)
-                self.events.put(("connected", client, ctrl))
-            except (OSError, sdk.SdkError) as exc:
-                if client is not None:
-                    client.close()
+                kb = ev.open_keyboard()
+                codes = ev.decode_key_table(kb.read_key_table())
+                live_of_cell, guessed, _free = ev.build_mapping(codes, calibration)
+                kb.ensure_custom_mode()
+                self.events.put(("connected", kb, live_of_cell, guessed))
+            except Exception as exc:  # missing hidapi, HID timeout, refused write...
+                if kb is not None:
+                    kb.close()
                 self.events.put(("connect_failed", str(exc)))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _drop_connection(self) -> None:
-        if self.client is not None:
-            self.client.close()
-        self.client = None
-        self.ctrl = None
+        if self.kb is not None:
+            self.kb.close()
+        self.kb = None
+        self.live_of_cell = []
         self.next_connect = time.monotonic() + RECONNECT_S
-        self.set_status("● OpenRGB offline — retrying…", ERR)
+        self.set_status("● keyboard offline — retrying…", ERR)
 
-    def _push(self, mask: int, now: float | None = None) -> None:
-        if not (self.client and self.ctrl):
+    def _push(self, mask: int, now: float | None = None, force: bool = False) -> None:
+        if self.kb is None or not self.live_of_cell:
             return
-        colors = sdk.frame_colors(self.ctrl, mask, self.fg_perm, self.bg_perm)
+        buf = ev.build_live_buffer(mask, self.fg_perm, self.bg_perm, self.live_of_cell)
         try:
-            self.client.update_leds(self.ctrl, colors)
+            self.kb.set_live(buf, force=force)
             self.last_push = time.monotonic() if now is None else now
-        except (OSError, sdk.SdkError):
+        except (OSError, TimeoutError, ev.EvisionError):
             self._drop_connection()
-
-    def _apply_layout(self, ctrl: sdk.Controller) -> None:
-        changed = (ctrl.cols, ctrl.rows) != (self.layout.cols, self.layout.rows)
-        self.layout = ctrl
-        if changed:
-            self._layout_preview()
-            self._draw_timeline()
-            if self.frames is not None and self.video_path:
-                self.load_video(self.video_path)
-                return
-        mask = self.current_mask()
-        self._render_matrix(mask)
-        self._push(mask)
 
     # -- matrix preview ------------------------------------------------------
     def _layout_preview(self) -> None:
         canvas = self.preview
         width = max(canvas.winfo_width(), 1)
-        cols, rows = self.layout.cols, self.layout.rows
+        cols, rows = ev.COLS, ev.ROWS
         gap = self._px(4)
         pad = self._px(8)
         cell = min(self._px(30), (width - 2 * pad - gap * (cols - 1)) // cols)
@@ -415,10 +419,8 @@ class App:
         canvas.delete("all")
         self.cells = []
         self.cell_size = cell
-        for r, row in enumerate(self.layout.matrix or []):
-            for c, led in enumerate(row):
-                if led is None:
-                    continue
+        for r in range(rows):
+            for c in range(cols):
                 x = x0 + c * (cell + gap)
                 y = y0 + r * (cell + gap)
                 item = canvas.create_rectangle(x, y, x + cell, y + cell, width=0, fill=CARD)
@@ -430,20 +432,10 @@ class App:
         for item, bit in self.cells:
             self.preview.itemconfigure(item, fill=fg if (mask >> bit) & 1 else bg)
 
-    def idle_mask(self) -> int:
-        cols, rows = self.layout.cols, self.layout.rows
-        mask = 0
-        for r in range(min(rows, len(IDLE_PATTERN))):
-            row = IDLE_PATTERN[r]
-            for c in range(min(cols, len(row))):
-                if row[c] == "#":
-                    mask |= 1 << (r * cols + c)
-        return mask
-
     def current_mask(self) -> int:
         if self.frames is not None:
             return self.frames.masks[self.frame_idx]
-        return self.idle_mask()
+        return ev.frame_mask(IDLE_PATTERN)
 
     # -- timeline ------------------------------------------------------------
     def _on_timeline_resize(self) -> None:
@@ -462,7 +454,6 @@ class App:
             canvas.create_text(width // 2, self._px(38), text="no video loaded", fill=MUTED, font=self.font)
             return
         cols, rows = self.frames.width, self.frames.height
-        matrix = self.layout.matrix
         fg, bg = self.cfg["fg"], self.cfg["bg"]
         mc = max(1, self._px(3))
         mg = max(1, self._px(1))
@@ -477,8 +468,6 @@ class App:
             mask = self.frames.masks[fi]
             for r in range(rows):
                 for c in range(cols):
-                    if matrix is None or matrix[r][c] is None:
-                        continue
                     lit = (mask >> (r * cols + c)) & 1
                     canvas.create_rectangle(
                         x + c * (mc + mg), top + r * (mc + mg),
@@ -530,11 +519,10 @@ class App:
         self.btn_play.configure(text="Play", state="disabled")
         self.btn_restart.configure(state="disabled")
         self.set_msg(f"Loading {Path(path).name}…")
-        cols, rows = self.layout.cols, self.layout.rows
 
         def worker() -> None:
             try:
-                frames = video.load_frames(path, cols, rows)
+                frames = video.load_frames(path, ev.COLS, ev.ROWS)
             except Exception as exc:  # ffmpeg missing, bad file, no frames...
                 self.events.put(("video_error", str(exc)))
                 return
@@ -555,7 +543,7 @@ class App:
         self._draw_timeline()
         mask = self.current_mask()
         self._render_matrix(mask)
-        self._push(mask)
+        self._push(mask, force=True)
         self._update_progress()
         self.set_msg(f"{Path(path).name}: {frames.count} frames at {frames.fps:.0f} fps, "
                      f"{fmt_time(frames.duration)} long.", OK)
@@ -612,15 +600,19 @@ class App:
                 return
             kind = event[0]
             if kind == "connected":
-                _, client, ctrl = event
+                _, kb, live_of_cell, guessed = event
                 self.connect_inflight = False
-                self.client, self.ctrl = client, ctrl
-                self.set_status(f"● {ctrl.name} — {ctrl.leds} LEDs", OK)
-                self._apply_layout(ctrl)
+                self.kb = kb
+                self.live_of_cell = live_of_cell
+                self.set_status(f"● {kb.name} — {ev.LED_COUNT} LEDs", OK)
+                self._push(self.current_mask(), force=True)
+                if guessed and self.frames is None:
+                    self.set_msg(f"Keyboard connected. {len(guessed)} LEDs use guessed positions — "
+                                 "run tools/calibrate.py once for exact placement.")
             elif kind == "connect_failed":
                 self.connect_inflight = False
                 self.next_connect = time.monotonic() + RECONNECT_S
-                self.set_status("● OpenRGB offline — retrying…", ERR)
+                self.set_status("● keyboard offline — retrying…", ERR)
             elif kind == "video":
                 self._on_video_loaded(event[1], event[2])
             elif kind == "video_error":
@@ -632,8 +624,13 @@ class App:
     def _poll(self) -> None:
         self._drain_events()
         now = time.monotonic()
-        if self.client is None and not self.connect_inflight and now >= self.next_connect:
+        if self.kb is None and not self.connect_inflight and now >= self.next_connect:
             self._start_connect()
+        if self.kb is not None and self.kb._sent is not None and now - self.kb.last_live > KEEPALIVE_S:
+            try:
+                self.kb.keepalive()
+            except (OSError, TimeoutError, ev.EvisionError):
+                self._drop_connection()
         frames = self.frames
         if self.playing and frames is not None:
             idx = self._index_at(now)
@@ -641,7 +638,7 @@ class App:
                 self.frame_idx = idx
                 mask = frames.masks[idx]
                 self._render_matrix(mask)
-                if self.client and (now - self.last_push) >= 1.0 / MAX_FPS:
+                if self.kb is not None and (now - self.last_push) >= 1.0 / self.fps:
                     self._push(mask, now)
                 self._update_progress()
             if (now - self.t0) * frames.fps >= frames.count:
@@ -650,19 +647,18 @@ class App:
 
     def _on_close(self) -> None:
         self.playing = False
-        if self.client is not None:
-            self.client.close()
+        if self.kb is not None:
+            self.kb.end_live()
+            self.kb.close()
         self.root.destroy()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Mitra Bad Apple desktop app")
     parser.add_argument("video", nargs="?", help="video file to load on start")
-    parser.add_argument("--host", default="127.0.0.1", help="OpenRGB SDK server host")
-    parser.add_argument("--port", type=int, default=6742, help="OpenRGB SDK server port")
     args = parser.parse_args()
     root = tk.Tk()
-    App(root, host=args.host, port=args.port, video_path=args.video)
+    App(root, video_path=args.video)
     root.mainloop()
 
 
