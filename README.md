@@ -1,27 +1,34 @@
 # mitra-bad-apple
 
-Streams [Bad Apple!!](https://en.wikipedia.org/wiki/Bad_Apple!!) as per-key RGB frames to a Redragon Mitra RGB (K551RGB) keyboard.
+Streams [Bad Apple!!](https://en.wikipedia.org/wiki/Bad_Apple!!) as per-key RGB frames to a Redragon Mitra RGB keyboard, using OpenRGB's SDK as the transport. No firmware changes needed.
 
-## How it works
+## Hardware notes
 
-The Mitra RGB uses the eVision/Sonix keyboard controller (USB `0c45:5004`), the same platform as the K556/K582/Shrapnel. It supports per-key colors over the vendor HID protocol, so the keyboard itself needs no firmware changes:
+- Tested unit enumerates as `320F:5000` "EVision Keyboard" (manufacturer Evision, USB rev 1.07): 126 LEDs in a 23x6 matrix, handled by OpenRGB's standard EVision controller (VID `0x320F`), not the EVision V2 controller.
+- Older K551RGB revisions enumerate as `0C45:5004` (Sonix VID) and are handled by the same OpenRGB controller.
+- Single-color Mitra variants (K551-1, K551-W) cannot do per-key colors.
 
-1. OpenRGB (running on the host) detects the keyboard as an EVision device and exposes its LEDs through the OpenRGB SDK.
-2. A Python script resamples each video frame to the keyboard's key grid, thresholds it to black/white, and pushes one color per key at the chosen frame rate.
+## Current state
 
-## Requirements
+- `server.py` + `ui.html`: local control panel with two color pickers — "white" (foreground, lit pixels) and "black" (background, off pixels) — a live preview of the test frame on the keyboard matrix, and an Apply button that pushes the test frame to the keyboard and saves the colors to `config.json`.
+- Video playback is not written yet. The player will read `fg`/`bg` from `config.json` and stream frames.
 
-- Redragon Mitra **RGB** (K551RGB). The single-color variants (K551-1, K551-W) cannot do this.
-- [OpenRGB](https://openrgb.org/) with its SDK server enabled (`--server`).
-- Python 3.10+ and `openrgb-python`.
+## Running the control panel
 
-## Status
+Requirements: Python 3.10+, `openrgb-python`, and OpenRGB running with its SDK server on `127.0.0.1:6742` (the default).
 
-WIP — script not written yet. This repo currently only documents the approach and constraints:
+```sh
+python -m pip install openrgb-python
+python server.py          # UI at http://127.0.0.1:8765/
+python server.py --check  # validates the test frame against the LED matrix (no writes)
+```
 
-- Resolution is the key grid (~17x6 on a tenkeyless layout), so frames are coarse by design.
-- Realistic frame rate is limited by the keyboard firmware refresh; 12-15 fps is the target, 30 fps is not expected.
-- Close the official Redragon software while streaming; it competes for the device.
+Close the official Redragon software while streaming; it competes for the device.
+
+## Limits
+
+- Resolution is the LED matrix (23x6), so frames are coarse by design.
+- Frame rate will be limited by how fast the firmware accepts full-frame updates (target 12-15 fps; 30 fps for the stream is not expected).
 
 ## License
 
