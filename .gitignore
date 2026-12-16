@@ -6,3 +6,4 @@ frames/
 *.mp4
 *.webm
 *.wav
+*.jsonl
