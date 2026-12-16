@@ -54,6 +54,24 @@ Legend: `[x]` done and tested for real, `[~]` written but not tested for real,
   no errors. Live read-back is not possible over HID (visual check is the user's).
 - [x] App closes with `0x13` (end live) and closes the HID handle.
 
+## Audio (synchronized ffplay child)
+
+- [x] `AUDIO` toggle in the UI (On/Off, persisted as `sound` in config.json;
+  `n/a` and disabled when ffplay is missing); default On.
+- [x] Play spawns `ffplay -nodisp -autoexit -vn -loglevel quiet -ss <elapsed>
+  <video>` as a child (no console window on Windows); Pause suspends it
+  (Windows: NtSuspendProcess via PROCESS_SUSPEND_RESUME; POSIX: SIGSTOP),
+  resume SIGCONTs / NtResumeProcess, restart and end kill and respawn with the
+  right `-ss`, close kills it, toggling off while playing kills it.
+- [x] Windows: app spawned ffplay on the real video (`-ss 0.000`, real user
+  playback at FPS 30 with audio On); suspend/resume verified in isolation:
+  ffplay held suspended 2 s (poll None) then resumed and finished 1.72 s later.
+- [x] Arch VM (SDL_AUDIODRIVER=dummy, app + fake keyboard): Play -> ffplay
+  running (state S, `-ss 0.000`); Pause -> state T; resume -> state S.
+- Note: the VM has no audio device (ffplay fails to open audio without the
+  dummy driver), so actual sound output was only checked on Windows (ffplay
+  process + user confirmation).
+
 ## LED map calibration (ABNT2 Mitra)
 
 - [x] Hardware probing on the board (user reports the lit key for slot sets):

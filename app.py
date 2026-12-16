@@ -10,8 +10,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import re
+import shutil
+import signal
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -28,7 +32,7 @@ CALIBRATION = ROOT / "layout.json"
 MEDIA_DIR = ROOT / "media"
 
 FPS_CHOICES = (5, 8, 10, 12, 15, 20, 24, 30)
-DEFAULTS = {"fg": "#ffffff", "bg": "#000000", "channel_order": "GRB", "fps": 15, "video": ""}
+DEFAULTS = {"fg": "#ffffff", "bg": "#000000", "channel_order": "GRB", "fps": 15, "sound": True, "video": ""}
 
 TICK_MS = 15
 KEEPALIVE_S = 0.12        # the keyboard drops live colors when idle, re-send within this
@@ -91,6 +95,8 @@ def load_config() -> dict:
                 value = default
             if value not in FPS_CHOICES:
                 value = default
+        elif key == "sound":
+            value = bool(value)
         cfg[key] = value
     return cfg
 
@@ -120,6 +126,10 @@ class App:
         self.cfg = load_config()
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
         self.fps = int(self.cfg["fps"])
+        self.ffplay = shutil.which("ffplay")
+        self.sound = bool(self.cfg["sound"]) and bool(self.ffplay)
+        self.audio: subprocess.Popen | None = None
+        self.audio_suspended = False
 
         family, mono = self._pick_fonts()
         self.font = tkfont.Font(family=family, size=FONT_SIZE)
@@ -262,6 +272,16 @@ class App:
         self.order_box.pack(anchor="w", pady=(self._px(5), 0))
         self.order_box.bind("<<ComboboxSelected>>", self._order_changed)
 
+        sound_block = tk.Frame(right, bg=CARD)
+        sound_block.pack(side="right", padx=(self._px(14), 0))
+        tk.Label(sound_block, text="AUDIO", bg=CARD, fg=MUTED, font=self.font).pack(anchor="w")
+        self.btn_sound = tk.Button(sound_block, width=4, relief="flat", bd=0, cursor="hand2",
+                                   highlightthickness=1, highlightbackground=BORDER,
+                                   padx=self._px(6), pady=self._px(3), font=self.font,
+                                   command=self._toggle_sound)
+        self.btn_sound.pack(anchor="w", pady=(self._px(5), 0))
+        self._refresh_sound_btn()
+
         # preview card
         preview_card = self._card(outer)
         preview_card.grid(row=2, column=0, sticky="ew")
@@ -363,6 +383,83 @@ class App:
         self.fps = int(self.fps_var.get())
         self.cfg["fps"] = self.fps
         save_config(self.cfg)
+
+    # -- audio (ffplay child process, mirrored to the playback clock) --------
+    def _refresh_sound_btn(self) -> None:
+        if not self.ffplay:
+            self.btn_sound.configure(text="n/a", bg=CARD, fg=MUTED, activebackground=CARD,
+                                     activeforeground=MUTED, state="disabled")
+        elif self.sound:
+            self.btn_sound.configure(text="On", bg=ACCENT, fg="#ffffff", activebackground="#3f79e0",
+                                     activeforeground="#ffffff", state="normal")
+        else:
+            self.btn_sound.configure(text="Off", bg=CARD, fg=MUTED, activebackground=BORDER,
+                                     activeforeground=TEXT, state="normal")
+
+    def _toggle_sound(self) -> None:
+        if not self.ffplay:
+            return
+        self.sound = not self.sound
+        self.cfg["sound"] = self.sound
+        save_config(self.cfg)
+        self._refresh_sound_btn()
+        if not self.sound:
+            self._audio_stop()
+        elif self.playing and self.frames is not None:
+            self._audio_start(self.frame_idx / self.frames.fps)
+
+    def _audio_start(self, at: float) -> None:
+        self._audio_stop()
+        if not (self.sound and self.ffplay and self.video_path):
+            return
+        cmd = [self.ffplay, "-nodisp", "-autoexit", "-vn", "-loglevel", "quiet",
+               "-ss", f"{max(0.0, at):.3f}", self.video_path]
+        kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+                  "stderr": subprocess.DEVNULL}
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        try:
+            self.audio = subprocess.Popen(cmd, **kwargs)
+            self.audio_suspended = False
+        except OSError as exc:
+            self.audio = None
+            self.set_msg(f"Audio failed: {exc}", ERR)
+
+    def _audio_stop(self) -> None:
+        proc, self.audio = self.audio, None
+        self.audio_suspended = False
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _audio_set_suspended(self, suspend: bool) -> None:
+        proc = self.audio
+        if proc is None or proc.poll() is not None or self.audio_suspended == suspend:
+            return
+        try:
+            if os.name == "nt":
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.OpenProcess(0x0800, False, proc.pid)  # PROCESS_SUSPEND_RESUME
+                if handle:
+                    try:
+                        if suspend:
+                            ctypes.windll.ntdll.NtSuspendProcess(handle)
+                        else:
+                            ctypes.windll.ntdll.NtResumeProcess(handle)
+                    finally:
+                        kernel32.CloseHandle(handle)
+            else:
+                os.kill(proc.pid, signal.SIGSTOP if suspend else signal.SIGCONT)
+            self.audio_suspended = suspend
+        except OSError:
+            pass
 
     # -- keyboard link -------------------------------------------------------
     def _start_connect(self) -> None:
@@ -516,6 +613,7 @@ class App:
             return
         self.loading = True
         self.playing = False
+        self._audio_stop()
         self.btn_play.configure(text="Play", state="disabled")
         self.btn_restart.configure(state="disabled")
         self.set_msg(f"Loading {Path(path).name}…")
@@ -554,13 +652,19 @@ class App:
         if self.playing:
             self.playing = False
             self.frame_idx = self._index_at(time.monotonic())
+            self._audio_set_suspended(True)
             self.btn_play.configure(text="Play")
             self._update_progress()
         else:
             if self.frame_idx >= self.frames.count - 1:
                 self.frame_idx = 0
+                self._audio_stop()
             self.t0 = time.monotonic() - self.frame_idx / self.frames.fps
             self.playing = True
+            if self.audio is not None and self.audio.poll() is None and self.audio_suspended:
+                self._audio_set_suspended(False)
+            else:
+                self._audio_start(self.frame_idx / self.frames.fps)
             self.btn_play.configure(text="Pause")
 
     def _restart(self) -> None:
@@ -568,6 +672,9 @@ class App:
             return
         self.frame_idx = 0
         self.t0 = time.monotonic()
+        self._audio_stop()
+        if self.playing:
+            self._audio_start(0.0)
         self._show_frame(0, push=True)
         if not self.playing:
             self._update_progress()
@@ -587,6 +694,7 @@ class App:
 
     def _finish_playback(self) -> None:
         self.playing = False
+        self._audio_stop()
         self.frame_idx = self.frames.count - 1 if self.frames else 0
         self.btn_play.configure(text="Play")
         self._update_progress()
@@ -644,6 +752,7 @@ class App:
 
     def _on_close(self) -> None:
         self.playing = False
+        self._audio_stop()
         if self.kb is not None:
             self.kb.end_live()
             self.kb.close()

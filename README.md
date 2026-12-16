@@ -8,6 +8,9 @@ Desktop app that plays Bad Apple!! on a Redragon Mitra RGB keyboard (EVision `32
 - **Channel order** — RGB / GRB / BRG / GBR / RBG / BGR (default GRB, verified on the tested unit).
 - **FPS** — 5 / 8 / 10 / 12 / 15 / 20 / 24 / 30 (default 15). Frames are paced by a wall clock and dropped when behind; unchanged frames send nothing.
 - **Video** — ffmpeg decodes the file into 21x6 binary frames; Play / Pause / Restart, timer, frame counter.
+- **Audio** — the video's audio plays through `ffplay` (ships with ffmpeg) on the same wall clock;
+  `AUDIO` toggle (On/Off, persisted). Pause suspends the ffplay process, resume continues where it stopped,
+  restart reseeks with `-ss`, end/close kills it. No ffplay on PATH: toggle shows `n/a` and playback is silent.
 - **Timeline** — evenly spaced frame thumbnails, playhead and progress bar.
 - **LED grid** — 21 columns x 6 rows (the firmware's own grid: custom order `row * 21 + col`). 105 cells come from the keyboard's key table plus the published EVision layout, and the ABNT2 `?` key LED (live slot 100) is built in; the other 20 cells without a named key drive no visible LED on this board.
 
@@ -15,7 +18,7 @@ Desktop app that plays Bad Apple!! on a Redragon Mitra RGB keyboard (EVision `32
 
 - Python 3.10+ with tkinter (Arch: `tk`, Debian/Ubuntu: `python3-tk`)
 - hidapi for Python (`pip install hidapi`, Arch: `python-hidapi`)
-- `ffmpeg` and `ffprobe` on PATH
+- `ffmpeg`, `ffprobe` and `ffplay` on PATH (the audio uses ffplay)
 - An EVision keyboard on its vendor HID collection (usage page `0xFF1C`): VID `0x320F` (PIDs 5000/502A/505B/5064/5078/5084) or `0x0C45` (5004/5104/5204/652F/7672/7698/8520)
 - Linux: permission for the hidraw node, e.g. `/etc/udev/rules.d/60-mitra-bad-apple.rules`:
   `KERNEL=="hidraw*", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5000", MODE="0660", TAG+="uaccess"`
@@ -69,6 +72,7 @@ The fake keyboard answers the protocol reads with a real ABNT2 key table and log
 - Max 30 fps, paced by the wall clock; the live array has 128 slots, 126 of them LEDs (two empty key-table slots stay off).
 - 21 LED cells keep guessed positions until `tools/calibrate.py` is run once.
 - The color chooser is the native tkinter dialog.
+- Audio sync is wall-clock based: ffplay spawn latency (~100-200 ms) can make audio trail the picture slightly.
 
 ## License
 
