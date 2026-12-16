@@ -32,12 +32,32 @@ class ChannelOrderTest(unittest.TestCase):
                          {"".join(p) for p in itertools.permutations("RGB")})
 
 
-class LayoutTest(unittest.TestCase):
-    def test_layout_shape(self):
-        self.assertEqual(len(ev.LAYOUT), ev.ROWS)
-        self.assertTrue(all(len(row) == ev.COLS for row in ev.LAYOUT))
-        self.assertEqual(len(ev.LAYOUT_CELLS), 105)
-        self.assertEqual(ev.LED_COUNT, 126)
+class GeometryTest(unittest.TestCase):
+    def test_rows_fit_the_keyboard(self):
+        self.assertEqual(len(ev.KEY_LAYOUT), ev.ROWS)
+        for r, row in enumerate(ev.KEY_LAYOUT):
+            x = 0.0
+            for name, kx, kw in sorted(row, key=lambda k: k[1]):
+                self.assertGreaterEqual(kx, x, f"{name} overlaps in row {r}")
+                self.assertGreater(kw, 0, name)
+                x = kx + kw
+            self.assertLessEqual(x, ev.UNITS_WIDE, f"row {r} too wide")
+
+    def test_every_key_has_its_own_sample_pixel(self):
+        self.assertEqual(len(ev.KEYS), len(ev.KEY_BITS))
+        self.assertEqual(ev.LED_COUNT, len(ev.KEYS))
+        self.assertEqual(len(set(ev.KEY_BITS.values())), ev.LED_COUNT)
+        self.assertTrue(all(0 <= b < ev.CELLS for b in ev.KEY_BITS.values()))
+        self.assertEqual(ev.KEY_BITS["Escape"], 2)                     # x 0..1 -> centre 0.5u
+        self.assertEqual(ev.KEY_BITS["Space"], 5 * ev.COLS + 28)       # 3.75..10 -> centre 6.875u
+        self.assertEqual(ev.KEY_BITS["Intl1"], 4 * ev.COLS + 51)       # "?" 12.25..13.25
+        self.assertEqual(ev.KEY_BITS["NumpadDecimal"], 5 * ev.COLS + 84)  # numpad "," 20.5..21.5
+
+    def test_idle_mask_uses_only_real_keys(self):
+        mask = ev.idle_mask()
+        self.assertGreater(mask.bit_count(), 0)
+        self.assertLess(mask.bit_count(), ev.LED_COUNT)
+        self.assertEqual(mask >> ev.CELLS, 0)
 
     def test_decode_key_table(self):
         table = bytearray(ev.KEYTABLE_SIZE)
@@ -53,80 +73,45 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(all(c is None for c in codes[7:]))
 
 
-class MappingTest(unittest.TestCase):
+class BuildKeysTest(unittest.TestCase):
     def setUp(self):
-        named = list(ev.LAYOUT_CELLS)
-        self.named = named
-        codes = [None] * ev.LIVE_SLOTS
-        for slot, code in enumerate(named):
-            codes[slot] = code
-        codes[105] = "NumpadComma"
-        codes[106] = "Intl1"
-        codes[107] = "VendorD0A201"
+        self.names = [name for name, _r, _x, _w in ev.KEYS]
+        codes = list(self.names) + ["NumpadComma", "IntlHash", "VendorD0A201", None]
+        codes += [None] * (ev.LIVE_SLOTS - len(codes))
         self.codes = codes
 
-    def test_named_cells_and_guesses(self):
-        live_of_cell, guessed, free = ev.build_mapping(self.codes)
-        self.assertEqual(len(free), ev.LED_COUNT - len(self.named))
-        self.assertEqual(guessed, [105, 106, 107])
-        for code, cell in ev.LAYOUT_CELLS.items():
-            self.assertEqual(live_of_cell[cell], self.named.index(code))
-        self.assertEqual(sum(1 for x in live_of_cell if x >= 0), len(self.named) + 3)
+    def test_keys_follow_codes_and_geometry(self):
+        keys = ev.build_keys(self.codes)
+        self.assertEqual(len(keys), ev.LED_COUNT)
+        by_slot = {slot: (r, x, w, bit) for slot, r, x, w, bit in keys}
+        for slot, name in enumerate(self.names):
+            self.assertEqual(by_slot[slot], ev.KEY_GEOM[name] + (ev.KEY_BITS[name],))
+        self.assertTrue(all(slot < ev.LED_COUNT for slot in by_slot))   # unknown slots dropped
+        order = [(row, x, slot) for slot, row, x, _w, _bit in keys]
+        self.assertEqual(order, sorted(order))
 
-    def test_calibration_overrides_guesses(self):
-        live_of_cell0, _, free = ev.build_mapping(self.codes)
-        calibration = {"107": free[5], "105": free[2]}
-        live_of_cell, guessed, _ = ev.build_mapping(self.codes, calibration)
-        self.assertEqual(live_of_cell[free[5]], 107)
-        self.assertEqual(live_of_cell[free[2]], 105)
-        self.assertEqual(guessed, [106])
-        # every slot placed at most once
-        placed = [x for x in live_of_cell if x >= 0]
-        self.assertEqual(len(placed), len(set(placed)))
-
-    def test_default_calibration_places_question_mark_key(self):
-        named = list(ev.LAYOUT_CELLS)
-        codes = [None] * ev.LIVE_SLOTS
-        slots = [s for s in range(ev.LIVE_SLOTS) if s != 100][:len(named)]
-        for slot, code in zip(slots, named):
-            codes[slot] = code
-        codes[100] = "Intl1"
-        live_of_cell, guessed, _ = ev.build_mapping(codes)
-        self.assertEqual(live_of_cell[96], 100)
-        self.assertEqual(guessed, [])
-
-    def test_invalid_calibration_is_ignored(self):
-        _, _, free = ev.build_mapping(self.codes)
-        live_of_cell, guessed, _ = ev.build_mapping(
-            self.codes, {"106": 0, "200": free[0], "999": free[1]})
-        self.assertEqual(guessed, [105, 106, 107])
-        self.assertEqual(live_of_cell[0], self.named.index("Escape"))
+    def test_repeated_and_unknown_codes_are_dropped(self):
+        codes = ["Escape", "Escape", "VolumeDown", "Intl1", None] + [None] * (ev.LIVE_SLOTS - 5)
+        keys = ev.build_keys(codes)
+        self.assertEqual([(slot, row, bit) for slot, row, _x, _w, bit in keys],
+                         [(0, 0, ev.KEY_BITS["Escape"]), (3, 4, ev.KEY_BITS["Intl1"])])
 
 
 class LiveBufferTest(unittest.TestCase):
-    def test_frame_mask_bits(self):
-        mask = ev.frame_mask(("##", ".."))
-        self.assertEqual(mask, 0b11)
-        row3 = "." * 3 + "#" + "." * 17
-        blank = "." * ev.COLS
-        self.assertEqual(ev.frame_mask((blank, blank, blank, row3)), 1 << (3 * ev.COLS + 3))
-
     def test_buffer_uses_live_slots_and_bg_fill(self):
-        live_of_cell = list(range(ev.LED_COUNT))
+        keys = [(0, 0, 0.0, 1.0, 5), (7, 5, 20.5, 1.0, 9), (127, 4, 12.25, 1.0, 11)]
         fg, bg = (10, 20, 30), (1, 2, 3)
-        mask = (1 << 0) | (1 << 5)
-        buf = ev.build_live_buffer(mask, fg, bg, live_of_cell)
+        mask = (1 << 5) | (1 << 11)
+        buf = ev.build_live_buffer(mask, fg, bg, keys)
         self.assertEqual(len(buf), ev.LIVE_SIZE)
-        self.assertEqual(bytes(buf[0:3]), bytes(fg))
-        self.assertEqual(bytes(buf[15:18]), bytes(fg))
-        self.assertEqual(bytes(buf[3:6]), bytes(bg))
-        self.assertEqual(bytes(buf[354:357]), bytes(bg))     # cell 118 (unlit)
-        self.assertEqual(bytes(buf[378:384]), bytes(bg) * 2)  # spare slots stay background
+        self.assertEqual(bytes(buf[0:3]), bytes(fg))        # slot 0 lit
+        self.assertEqual(bytes(buf[21:24]), bytes(bg))      # slot 7 unlit (bit 9)
+        self.assertEqual(bytes(buf[381:384]), bytes(fg))    # slot 127 lit
+        self.assertEqual(bytes(buf[3:6]), bytes(bg))        # spare slot 1
 
-    def test_unmapped_cell_is_skipped(self):
-        live_of_cell = [-1] * ev.LED_COUNT
-        buf = ev.build_live_buffer(1, (255, 0, 0), (0, 0, 0), live_of_cell)
-        self.assertEqual(bytes(buf), bytes(ev.LIVE_SIZE))
+    def test_unlit_buffer_is_all_background(self):
+        buf = ev.build_live_buffer(0, (255, 0, 0), (1, 2, 3), [(4, 0, 0.0, 1.0, 0)])
+        self.assertEqual(bytes(buf), bytes((1, 2, 3)) * ev.LIVE_SLOTS)
 
 
 class PacketTest(unittest.TestCase):
@@ -255,13 +240,14 @@ class VideoHelpersTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "white.mp4"
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=21x6:r=30:d=0.1",
+                ["ffmpeg", "-v", "error", "-f", "lavfi",
+                 "-i", f"color=white:s={ev.COLS}x{ev.ROWS}:r=30:d=0.1",
                  "-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p", "-y", str(path)],
                 check=True,
             )
             frames = video.load_frames(str(path), ev.COLS, ev.ROWS)
             self.assertGreaterEqual(frames.count, 2)
-            self.assertTrue(all(m == (1 << ev.LED_COUNT) - 1 for m in frames.masks))
+            self.assertTrue(all(m == (1 << ev.CELLS) - 1 for m in frames.masks))
 
 
 if __name__ == "__main__":

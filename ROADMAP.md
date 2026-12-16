@@ -19,10 +19,10 @@ Execution order, simplest -> most complex. Details and proofs live in PROGRESS.m
 - [x] Tests rewritten for the HID protocol (21 checks, no hardware)
 - [x] Windows real-hardware run on the HID transport (playback at 21x6, GRB frame bytes)
 - [x] Linux verification in the Arch VM with a virtual EVision keyboard (kernel uhid): connect, config read, live writes, GRB colors, delta chunks, keepalive
-- [x] LED-map calibration tool (`tools/calibrate.py`) for the 21 unnamed cells
 - [x] Audio synchronized with the animation via ffplay child + AUDIO On/Off toggle
 - [x] README update (HID transport, FPS, calibration, fake keyboard, udev rule)
-- [x] Map the ABNT2 `?` key LED (live slot 100 -> cell (4,12)); other 20 unlabelled slots light nothing on this board
+- [x] Map the ABNT2 `?` key LED (live slot 100); other 20 unlabelled slots light nothing on this board
+- [x] Replace the topological 21x6 grid with the real ABNT2 key geometry: per-key frame sampling, keyboard-shaped preview and timeline thumbnails
 - [ ] User check on the physical keyboard with the app: picture, colors/GRB, FPS and no flicker
 - [ ] Packaging: Linux desktop entry / launcher
 - [ ] Release v0.1.0

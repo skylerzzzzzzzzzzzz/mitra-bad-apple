@@ -14,11 +14,12 @@ iefedev/OpenEVision docs/PROTOCOL.md:
   commands: 0x01/0x02 begin/end config write, 0x05/0x06 read/write config,
   0x12 live colors (128 entries x 3 bytes, key-table order), 0x13 end live.
 
-The LED geometry is 21 columns x 6 rows = 126 LEDs; custom (flash) color order
-is row * 21 + col. The live order is the keyboard's key table: 128 entries,
-entry index == live slot. 105 entries map to cells through the key table's key
-codes and LAYOUT; one unlabelled visible LED (the ABNT2 "?" key) comes from
-DEFAULT_CALIBRATION, the rest of the unknown slots light nothing on this board.
+The keys sit at their real physical positions: KEY_LAYOUT gives the ABNT2 Mitra
+geometry in 1u key units (22.5 x 6); frames are decoded into a 90 x 6 sampling
+raster and each LED takes the pixel at its own key centre. The live order is
+the keyboard's key table: 128 entries, entry index == live slot; the 106 entries
+with a visible key LED are placed by key code (the other entries are
+Fn-layer/media/vendor slots and light nothing on this board).
 """
 from __future__ import annotations
 
@@ -30,8 +31,11 @@ VID_PIDS = (
 )
 VENDOR_USAGE_PAGE = 0xFF1C
 
-COLS, ROWS = 21, 6
-LED_COUNT = COLS * ROWS
+UNITS_WIDE = 22.5           # full-size keyboard width in 1u key units
+SAMPLE = 0.25               # key units per column of the sampling raster
+COLS = int(UNITS_WIDE / SAMPLE)   # 90
+ROWS = 6
+CELLS = COLS * ROWS
 CHANNEL_ORDERS = ("RGB", "GRB", "BRG", "GBR", "RBG", "BGR")
 LIVE_SLOTS = 128
 LIVE_SIZE = LIVE_SLOTS * 3
@@ -47,27 +51,51 @@ CMD_BEGIN, CMD_END = 0x01, 0x02
 CMD_READ_CONFIG, CMD_WRITE_CONFIG = 0x05, 0x06
 CMD_LIVE, CMD_LIVE_END = 0x12, 0x13
 
-# Key code at each cell of the 21x6 LED grid (row-major, custom color order).
-# Missing cells (None) are LEDs whose keys are not named by the published maps;
-# tools/calibrate.py resolves them on a real keyboard.
-LAYOUT = [
-    ["Escape", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", None,
-     "PrintScreen", "ScrollLock", "Pause", None, None, None, None],
-    ["Backquote", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8",
-     "Digit9", "Digit0", "Minus", "Equal", "Backspace", "Insert", "Home", "PageUp", "NumLock",
-     "NumpadDivide", "NumpadMultiply", "NumpadSubtract"],
-    ["Tab", "KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyY", "KeyU", "KeyI", "KeyO", "KeyP",
-     "BracketLeft", "BracketRight", None, "Delete", "End", "PageDown", "Numpad7", "Numpad8",
-     "Numpad9", "NumpadAdd"],
-    ["CapsLock", "KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon",
-     "Quote", "Backslash", "Enter", None, None, None, "Numpad4", "Numpad5", "Numpad6", None],
-    ["ShiftLeft", "IntlBackslash", "KeyZ", "KeyX", "KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma",
-     "Period", "Slash", None, "ShiftRight", None, "ArrowUp", None, "Numpad1", "Numpad2", "Numpad3",
-     "NumpadEnter"],
-    ["ControlLeft", "MetaLeft", "AltLeft", "Space", "AltRight", "Fn", "ContextMenu", None,
-     "ControlRight", None, None, None, None, None, "ArrowLeft", "ArrowDown", "ArrowRight", None,
-     "Numpad0", "NumpadDecimal", None],
+# Physical geometry of the ABNT2 Mitra: per key row, (code, x, width) in 1u key
+# units (main block 15u, nav cluster 3u, numpad 4u; 106 keys). Codes are
+# KeyboardEvent.code names; "Intl1" is the ABNT2 "/ ?" key left of the shorter
+# right Shift. NumpadDecimal is the numpad "," key (the extra "." key has no LED
+# slot: the NumpadComma entry lights nothing on this board, nor do the media,
+# Fn-layer and vendor entries missing from this table).
+KEY_LAYOUT = [
+    [("Escape", 0, 1), ("F1", 2, 1), ("F2", 3, 1), ("F3", 4, 1), ("F4", 5, 1),
+     ("F5", 6.5, 1), ("F6", 7.5, 1), ("F7", 8.5, 1), ("F8", 9.5, 1),
+     ("F9", 11, 1), ("F10", 12, 1), ("F11", 13, 1), ("F12", 14, 1),
+     ("PrintScreen", 15.25, 1), ("ScrollLock", 16.25, 1), ("Pause", 17.25, 1)],
+    [("Backquote", 0, 1), ("Digit1", 1, 1), ("Digit2", 2, 1), ("Digit3", 3, 1),
+     ("Digit4", 4, 1), ("Digit5", 5, 1), ("Digit6", 6, 1), ("Digit7", 7, 1),
+     ("Digit8", 8, 1), ("Digit9", 9, 1), ("Digit0", 10, 1), ("Minus", 11, 1),
+     ("Equal", 12, 1), ("Backspace", 13, 2), ("Insert", 15.25, 1), ("Home", 16.25, 1),
+     ("PageUp", 17.25, 1), ("NumLock", 18.5, 1), ("NumpadDivide", 19.5, 1),
+     ("NumpadMultiply", 20.5, 1), ("NumpadSubtract", 21.5, 1)],
+    [("Tab", 0, 1.5), ("KeyQ", 1.5, 1), ("KeyW", 2.5, 1), ("KeyE", 3.5, 1),
+     ("KeyR", 4.5, 1), ("KeyT", 5.5, 1), ("KeyY", 6.5, 1), ("KeyU", 7.5, 1),
+     ("KeyI", 8.5, 1), ("KeyO", 9.5, 1), ("KeyP", 10.5, 1), ("BracketLeft", 11.5, 1),
+     ("BracketRight", 12.5, 1), ("Enter", 13.5, 1.5), ("Delete", 15.25, 1),
+     ("End", 16.25, 1), ("PageDown", 17.25, 1), ("Numpad7", 18.5, 1),
+     ("Numpad8", 19.5, 1), ("Numpad9", 20.5, 1), ("NumpadAdd", 21.5, 1)],
+    [("CapsLock", 0, 1.75), ("KeyA", 1.75, 1), ("KeyS", 2.75, 1), ("KeyD", 3.75, 1),
+     ("KeyF", 4.75, 1), ("KeyG", 5.75, 1), ("KeyH", 6.75, 1), ("KeyJ", 7.75, 1),
+     ("KeyK", 8.75, 1), ("KeyL", 9.75, 1), ("Semicolon", 10.75, 1), ("Quote", 11.75, 1),
+     ("Backslash", 12.75, 1), ("Numpad4", 18.5, 1), ("Numpad5", 19.5, 1),
+     ("Numpad6", 20.5, 1)],
+    [("ShiftLeft", 0, 1.25), ("IntlBackslash", 1.25, 1), ("KeyZ", 2.25, 1),
+     ("KeyX", 3.25, 1), ("KeyC", 4.25, 1), ("KeyV", 5.25, 1), ("KeyB", 6.25, 1),
+     ("KeyN", 7.25, 1), ("KeyM", 8.25, 1), ("Comma", 9.25, 1), ("Period", 10.25, 1),
+     ("Slash", 11.25, 1), ("Intl1", 12.25, 1), ("ShiftRight", 13.25, 1.75),
+     ("ArrowUp", 16.25, 1), ("Numpad1", 18.5, 1), ("Numpad2", 19.5, 1),
+     ("Numpad3", 20.5, 1), ("NumpadEnter", 21.5, 1)],
+    [("ControlLeft", 0, 1.25), ("MetaLeft", 1.25, 1.25), ("AltLeft", 2.5, 1.25),
+     ("Space", 3.75, 6.25), ("AltRight", 10, 1.25), ("Fn", 11.25, 1.25),
+     ("ContextMenu", 12.5, 1.25), ("ControlRight", 13.75, 1.25), ("ArrowLeft", 15.25, 1),
+     ("ArrowDown", 16.25, 1), ("ArrowRight", 17.25, 1), ("Numpad0", 18.5, 2),
+     ("NumpadDecimal", 20.5, 1)],
 ]
+KEYS = [(name, r, x, w) for r, row in enumerate(KEY_LAYOUT) for name, x, w in row]
+KEY_BITS = {name: r * COLS + min(COLS - 1, int((x + w / 2) / SAMPLE + 0.5))
+            for name, r, x, w in KEYS}
+KEY_GEOM = {name: (r, x, w) for name, r, x, w in KEYS}
+LED_COUNT = len(KEYS)
 
 _USAGE = {
     0x28: "Enter", 0x29: "Escape", 0x2A: "Backspace", 0x2B: "Tab", 0x2C: "Space", 0x2D: "Minus",
@@ -94,14 +122,6 @@ _MOD = {0x01: "ControlLeft", 0x02: "ShiftLeft", 0x04: "AltLeft", 0x08: "MetaLeft
 _MEDIA = {0xB5: "NextTrack", 0xB6: "PrevTrack", 0xB7: "Stop", 0xCD: "PlayPause", 0xE2: "Mute",
           0xE9: "VolumeUp", 0xEA: "VolumeDown", 0x183: "MediaPlayer", 0x192: "Calculator"}
 
-LAYOUT_CELLS = {code: r * COLS + c for r, row in enumerate(LAYOUT) for c, code in enumerate(row) if code}
-
-# ABNT2 Mitra (320f:5000): of the 21 cells without a named key, only one has a
-# visible LED -- the "?" key (live slot 100, "Intl1" entry) at row 4, col 12,
-# between "/" and right Shift. The other 20 unknown slots light nothing.
-DEFAULT_CALIBRATION = {"100": 96}
-
-
 class EvisionError(RuntimeError):
     pass
 
@@ -114,16 +134,6 @@ def permute_color(rgb, order):
     channels = {"R": rgb[0], "G": rgb[1], "B": rgb[2]}
     a, b, c = order.upper()
     return channels[a], channels[b], channels[c]
-
-
-def frame_mask(rows):
-    """Turn rows of '#'/'.' strings into a frame mask (bit r * COLS + c)."""
-    mask = 0
-    for r in range(min(len(rows), ROWS)):
-        for c in range(min(len(rows[r]), COLS)):
-            if rows[r][c] == "#":
-                mask |= 1 << (r * COLS + c)
-    return mask
 
 
 def decode_key_table(table: bytes) -> list[str | None]:
@@ -147,53 +157,47 @@ def decode_key_table(table: bytes) -> list[str | None]:
     return codes
 
 
-def build_mapping(codes, calibration=None):
-    """Map every cell of the 21x6 grid to its live slot.
+def build_keys(codes) -> list[tuple[int, int, int, float, float, int]]:
+    """Visible keys of this keyboard: (slot, row, x, width, raster bit).
 
-    Returns (live_of_cell, guessed, free_cells): live_of_cell[cell] is the live
-    slot index (-1 if the keyboard has fewer LEDs than cells), guessed lists the
-    slots placed only by order (not by key code or calibration), free_cells are
-    the cells without a named key (valid targets for calibration).
-    calibration maps live slot -> cell (as saved by tools/calibrate.py).
+    Sorted by row then x. Codes without geometry (media keys, Fn, vendor
+    entries, numpad comma) have no visible LED and are left out, as are
+    repeated codes after the first occurrence.
     """
-    calibration = {**DEFAULT_CALIBRATION, **(calibration or {})}
-    live_of_cell = [-1] * LED_COUNT
-    unresolved: list[int] = []
+    keys = []
+    seen = set()
     for slot, code in enumerate(codes):
-        if code is None:
+        if code is None or code in seen:
             continue
-        cell = LAYOUT_CELLS.get(code)
-        if cell is not None and live_of_cell[cell] < 0:
-            live_of_cell[cell] = slot
-        else:
-            unresolved.append(slot)
-    free_cells = [c for c in range(LED_COUNT) if c not in LAYOUT_CELLS.values()]
-
-    calibrated = {}
-    for str_slot, cell in calibration.items():
-        slot, cell = int(str_slot), int(cell)
-        if (0 <= slot < LIVE_SLOTS and cell in free_cells and live_of_cell[cell] < 0
-                and slot in unresolved):
-            live_of_cell[cell] = slot
-            calibrated[slot] = cell
-            unresolved.remove(slot)
-
-    guessed: list[int] = []
-    odd_cells = [c for c in free_cells if c not in calibrated.values()]
-    for slot, cell in zip(unresolved, odd_cells):
-        live_of_cell[cell] = slot
-        guessed.append(slot)
-    return live_of_cell, guessed, free_cells
+        geom = KEY_GEOM.get(code)
+        if geom is None:
+            continue
+        seen.add(code)
+        r, x, w = geom
+        keys.append((slot, r, x, w, KEY_BITS[code]))
+    keys.sort(key=lambda k: (k[1], k[2], k[0]))
+    return keys
 
 
-def build_live_buffer(mask: int, fg, bg, live_of_cell) -> bytearray:
+def build_live_buffer(mask: int, fg, bg, keys) -> bytearray:
     """Live-color buffer (128 entries x 3 bytes) for a frame mask and two colors."""
     buf = bytearray(bytes(bg) * LIVE_SLOTS)
     fg_bytes = bytes(fg)
-    for cell, slot in enumerate(live_of_cell):
-        if slot >= 0 and (mask >> cell) & 1:
+    for slot, _r, _x, _w, bit in keys:
+        if (mask >> bit) & 1:
             buf[slot * 3:slot * 3 + 3] = fg_bytes
     return buf
+
+
+def idle_mask() -> int:
+    """Oval of keys lit in the preview before a video is loaded."""
+    mask = 0
+    for name, r, x, w in KEYS:
+        dx = (x + w / 2 - UNITS_WIDE / 2) / (UNITS_WIDE * 0.40)
+        dy = (r + 0.5 - ROWS / 2) / (ROWS * 0.42)
+        if dx * dx + dy * dy <= 1:
+            mask |= 1 << KEY_BITS[name]
+    return mask
 
 
 def build_packet(cmd: int, offset: int = 0, data: bytes = b"", size: int | None = None) -> bytes:

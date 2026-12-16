@@ -7,12 +7,12 @@ Desktop app that plays Bad Apple!! on a Redragon Mitra RGB keyboard (EVision `32
 - **White / Black color pickers** — visual foreground/background colors; the channel order (default **GRB**) maps them to the board's green/red/blue wiring.
 - **Channel order** — RGB / GRB / BRG / GBR / RBG / BGR (default GRB, verified on the tested unit).
 - **FPS** — 5 / 8 / 10 / 12 / 15 / 20 / 24 / 30 (default 15). Frames are paced by a wall clock and dropped when behind; unchanged frames send nothing.
-- **Video** — ffmpeg decodes the file into 21x6 binary frames; Play / Pause / Restart, timer, frame counter.
+- **Video** — ffmpeg decodes the file into a 90x6 sampling raster (0.25 key unit per column); each key reads the pixel at its own centre. Play / Pause / Restart, timer, frame counter.
 - **Audio** — the video's audio plays through `ffplay` (ships with ffmpeg) on the same wall clock;
   `AUDIO` toggle (On/Off, persisted). Pause suspends the ffplay process, resume continues where it stopped,
   restart reseeks with `-ss`, end/close kills it. No ffplay on PATH: toggle shows `n/a` and playback is silent.
 - **Timeline** — evenly spaced frame thumbnails, playhead and progress bar.
-- **LED grid** — 21 columns x 6 rows (the firmware's own grid: custom order `row * 21 + col`). 105 cells come from the keyboard's key table plus the published EVision layout, and the ABNT2 `?` key LED (live slot 100) is built in; the other 20 cells without a named key drive no visible LED on this board.
+- **Key map** — the 106 keys with an LED are drawn at their real positions (ABNT2 geometry in 1u key units: 22.5 x 6, wide keys like Tab, Caps, Enter, Shift, Space and numpad; the extra `/ ?` key left of the shorter right Shift). Preview and timeline show the keyboard's real shape.
 
 ## Requirements
 
@@ -33,9 +33,9 @@ python app.py                      # reloads the last video from config.json
 python app.py media/bad_apple.mp4
 ```
 
-## LED map / calibration
+## Key map
 
-For the ABNT2 Mitra the LED map is complete out of the box: 105 named cells plus the `?` key LED (`DEFAULT_CALIBRATION` in `evision.py`); the remaining 20 unlabelled live slots light nothing. `python tools/calibrate.py` (app closed) is only needed on a different keyboard sharing the same VID:PID: it lights each unplaced live slot white and asks you to click the grid cell where it lit; results go to `layout.json` (loaded on connect, restart the app).
+`KEY_LAYOUT` in `evision.py` holds the ABNT2 Mitra geometry: `(key code, x, width)` per key row, 106 keys over 22.5 x 6 key units. Key-table entries without a visible LED on this board (media, volume, Fn-layer, `IntlHash`, `NumpadComma`, vendor) are left out; the firmware's `NumpadDecimal` entry is the numpad `,` key. Another keyboard sharing the same VID:PID may use a different layout — edit `KEY_LAYOUT` for it.
 
 ## Tests and hardware-free run
 
@@ -59,18 +59,16 @@ The fake keyboard answers the protocol reads with a real ABNT2 key table and log
 | File | Purpose |
 |---|---|
 | `app.py` | Tkinter UI, playback loop, timeline, config |
-| `evision.py` | HID protocol, key table decode, layout, live buffer + changed-chunk deltas |
+| `evision.py` | HID protocol, key table decode, key geometry, live buffer + changed-chunk deltas |
 | `video.py` | ffmpeg decode to 21x6 binary frames |
-| `tools/calibrate.py` | one-time LED map calibration |
 | `tools/fake_keyboard.py` | virtual EVision keyboard via Linux uhid |
 | `tests/test_core.py` | 21 stdlib unittest checks |
 | `PROGRESS.md`, `ROADMAP.md` | what is verified and what remains |
 
 ## Limits
 
-- Resolution is the 21x6 LED grid; frames are coarse by design.
-- Max 30 fps, paced by the wall clock; the live array has 128 slots, 126 of them LEDs (two empty key-table slots stay off).
-- 21 LED cells keep guessed positions until `tools/calibrate.py` is run once.
+- Display resolution is the 106 key LEDs stretched over the keyboard's 3.75:1 key field; frames are coarse by design. The extra numpad `.` key has no LED slot on this board and stays dark.
+- Max 30 fps, paced by the wall clock; the live array has 128 slots, 106 of them visible key LEDs.
 - The color chooser is the native tkinter dialog.
 - Audio sync is wall-clock based: ffplay spawn latency (~100-200 ms) can make audio trail the picture slightly.
 

@@ -28,7 +28,6 @@ import video
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "config.json"
-CALIBRATION = ROOT / "layout.json"
 MEDIA_DIR = ROOT / "media"
 
 FPS_CHOICES = (5, 8, 10, 12, 15, 20, 24, 30)
@@ -39,16 +38,6 @@ KEEPALIVE_S = 0.12        # the keyboard drops live colors when idle, re-send wi
 RECONNECT_S = 2.0
 
 HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
-
-# Idle test frame shown before a video is loaded ('#' = foreground, 21x6).
-IDLE_PATTERN = (
-    "........#####........",
-    "......#########......",
-    ".....###########.....",
-    ".....###########.....",
-    "......#########......",
-    "........#####........",
-)
 
 BG = "#0b0d10"
 CARD = "#12161b"
@@ -108,13 +97,6 @@ def save_config(cfg: dict) -> None:
         pass
 
 
-def load_calibration() -> dict:
-    try:
-        return json.loads(CALIBRATION.read_text(encoding="utf-8")).get("calibration", {})
-    except (OSError, ValueError, AttributeError):
-        return {}
-
-
 def fmt_time(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60}:{seconds % 60:02d}"
@@ -150,13 +132,13 @@ class App:
         self.loading = False
 
         self.kb: ev.EvisionKeyboard | None = None
-        self.live_of_cell: list[int] = []
+        self.keys: list[tuple[int, int, int, float, float, int]] = []
         self.connect_inflight = False
         self.next_connect = 0.0
         self.events: queue.Queue = queue.Queue()
 
-        self.cells: list[tuple[int, int]] = []   # (canvas item, frame bit)
-        self.cell_size = 0
+        self.key_items: list[tuple[int, int]] = []   # (canvas item, raster bit)
+        self.tl_images: list[tk.PhotoImage] = []
         self.tl_fill = None
         self.tl_head = None
         self.tl_span = (0, 1)
@@ -464,16 +446,15 @@ class App:
     # -- keyboard link -------------------------------------------------------
     def _start_connect(self) -> None:
         self.connect_inflight = True
-        calibration = load_calibration()
 
         def worker() -> None:
             kb = None
             try:
                 kb = ev.open_keyboard()
                 codes = ev.decode_key_table(kb.read_key_table())
-                live_of_cell, guessed, _free = ev.build_mapping(codes, calibration)
+                keys = ev.build_keys(codes)
                 kb.ensure_custom_mode()
-                self.events.put(("connected", kb, live_of_cell, guessed))
+                self.events.put(("connected", kb, keys))
             except Exception as exc:  # missing hidapi, HID timeout, refused write...
                 if kb is not None:
                     kb.close()
@@ -485,54 +466,47 @@ class App:
         if self.kb is not None:
             self.kb.close()
         self.kb = None
-        self.live_of_cell = []
+        self.keys = []
         self.next_connect = time.monotonic() + RECONNECT_S
         self.set_status("● keyboard offline — retrying…", ERR)
 
     def _push(self, mask: int, now: float | None = None, force: bool = False) -> None:
-        if self.kb is None or not self.live_of_cell:
+        if self.kb is None or not self.keys:
             return
-        buf = ev.build_live_buffer(mask, self.fg_perm, self.bg_perm, self.live_of_cell)
+        buf = ev.build_live_buffer(mask, self.fg_perm, self.bg_perm, self.keys)
         try:
             self.kb.set_live(buf, force=force)
             self.last_push = time.monotonic() if now is None else now
         except (OSError, TimeoutError, ev.EvisionError):
             self._drop_connection()
 
-    # -- matrix preview ------------------------------------------------------
+    # -- keyboard preview (real key shapes) ----------------------------------
     def _layout_preview(self) -> None:
         canvas = self.preview
         width = max(canvas.winfo_width(), 1)
-        cols, rows = ev.COLS, ev.ROWS
-        gap = self._px(4)
         pad = self._px(8)
-        cell = min(self._px(30), (width - 2 * pad - gap * (cols - 1)) // cols)
-        cell = max(cell, self._px(8))
-        total_w = cols * cell + (cols - 1) * gap
-        total_h = rows * cell + (rows - 1) * gap
-        x0 = max(pad, (width - total_w) // 2)
-        y0 = pad
-        canvas.configure(height=total_h + 2 * pad)
+        unit = (width - 2 * pad) / ev.UNITS_WIDE
+        gap = max(1.0, unit * 0.07)
+        canvas.configure(height=int(ev.ROWS * unit + 2 * pad) + 1)
         canvas.delete("all")
-        self.cells = []
-        self.cell_size = cell
-        for r in range(rows):
-            for c in range(cols):
-                x = x0 + c * (cell + gap)
-                y = y0 + r * (cell + gap)
-                item = canvas.create_rectangle(x, y, x + cell, y + cell, width=0, fill=CARD)
-                self.cells.append((item, r * cols + c))
+        self.key_items = []
+        for name, r, x, w in ev.KEYS:
+            item = canvas.create_rectangle(
+                pad + x * unit + gap / 2, pad + r * unit + gap / 2,
+                pad + (x + w) * unit - gap / 2, pad + (r + 1) * unit - gap / 2,
+                width=0, fill=CARD)
+            self.key_items.append((item, ev.KEY_BITS[name]))
         self._render_matrix(self.current_mask())
 
     def _render_matrix(self, mask: int) -> None:
         fg, bg = self.cfg["fg"], self.cfg["bg"]
-        for item, bit in self.cells:
+        for item, bit in self.key_items:
             self.preview.itemconfigure(item, fill=fg if (mask >> bit) & 1 else bg)
 
     def current_mask(self) -> int:
         if self.frames is not None:
             return self.frames.masks[self.frame_idx]
-        return ev.frame_mask(IDLE_PATTERN)
+        return ev.idle_mask()
 
     # -- timeline ------------------------------------------------------------
     def _on_timeline_resize(self) -> None:
@@ -541,38 +515,52 @@ class App:
             self.tl_width = width
             self._draw_timeline()
 
+    def _thumb_map(self, tw: int, th: int) -> list[int]:
+        """Raster bit shown at each pixel of a tw x th keyboard thumbnail (-1 = gap)."""
+        bits = [-1] * (tw * th)
+        for name, r, x, w in ev.KEYS:
+            bit = ev.KEY_BITS[name]
+            c0 = max(0, int((x + 0.08) / ev.UNITS_WIDE * tw))
+            c1 = min(tw, int((x + w - 0.08) / ev.UNITS_WIDE * tw + 0.999))
+            r0 = max(0, int((r + 0.08) / ev.ROWS * th))
+            r1 = min(th, int((r + 0.92) / ev.ROWS * th + 0.999))
+            for py in range(r0, r1):
+                base = py * tw
+                for px in range(c0, c1):
+                    bits[base + px] = bit
+        return bits
+
     def _draw_timeline(self) -> None:
         canvas = self.timeline
         canvas.delete("all")
         self.tl_fill = self.tl_head = None
+        self.tl_images = []
         width = max(canvas.winfo_width(), 1)
         margin = self._px(10)
         if self.frames is None:
             canvas.create_text(width // 2, self._px(38), text="no video loaded", fill=MUTED, font=self.font)
             return
-        cols, rows = self.frames.width, self.frames.height
         fg, bg = self.cfg["fg"], self.cfg["bg"]
-        mc = max(1, self._px(3))
-        mg = max(1, self._px(1))
-        thumb_w = cols * mc + (cols - 1) * mg
-        thumb_h = rows * mc + (rows - 1) * mg
+        unit = max(3, self._px(4))
+        tw, th = int(ev.UNITS_WIDE * unit), ev.ROWS * unit
+        bits = self._thumb_map(tw, th)
         spacing = self._px(10)
-        n = max(1, (width - 2 * margin + spacing) // (thumb_w + spacing))
+        n = max(1, (width - 2 * margin + spacing) // (tw + spacing))
         indices = video.sample_indices(self.frames.count, n)
-        top = self._px(10)
+        top = self._px(8)
         for k, fi in enumerate(indices):
-            x = margin + k * (thumb_w + spacing)
             mask = self.frames.masks[fi]
-            for r in range(rows):
-                for c in range(cols):
-                    lit = (mask >> (r * cols + c)) & 1
-                    canvas.create_rectangle(
-                        x + c * (mc + mg), top + r * (mc + mg),
-                        x + c * (mc + mg) + mc, top + r * (mc + mg) + mc,
-                        width=0, fill=fg if lit else bg)
-        bar_y = top + thumb_h + self._px(10)
+            img = tk.PhotoImage(width=tw, height=th)
+            for py in range(th):
+                row = bits[py * tw:(py + 1) * tw]
+                # Tk fills a braced list row-wise; a flat list would be one pixel per row
+                img.put("{" + " ".join(fg if b >= 0 and (mask >> b) & 1 else bg for b in row) + "}",
+                        to=(0, py))
+            canvas.create_image(margin + k * (tw + spacing), top, anchor="nw", image=img)
+            self.tl_images.append(img)
+        bar_y = top + th + self._px(8)
         x0 = margin
-        x1 = max(x0 + 1, margin + (len(indices) - 1) * (thumb_w + spacing) + thumb_w)
+        x1 = max(x0 + 1, margin + (len(indices) - 1) * (tw + spacing) + tw)
         self.tl_span = (x0, x1)
         self.tl_bar_y = bar_y
         canvas.create_rectangle(x0, bar_y, x1, bar_y + self._px(4), width=0, fill=BORDER)
@@ -596,7 +584,7 @@ class App:
             x0, x1 = self.tl_span
             x = x0 + frac * (x1 - x0)
             self.timeline.coords(self.tl_fill, x0, self.tl_bar_y, max(x0 + 1, x), self.tl_bar_y + self._px(4))
-            self.timeline.coords(self.tl_head, x, self._px(6), x, self.tl_bar_y + self._px(8))
+            self.timeline.coords(self.tl_head, x, self._px(4), x, self.tl_bar_y + self._px(8))
 
     # -- video ---------------------------------------------------------------
     def _open_video(self) -> None:
@@ -708,11 +696,11 @@ class App:
                 return
             kind = event[0]
             if kind == "connected":
-                _, kb, live_of_cell, guessed = event
+                _, kb, keys = event
                 self.connect_inflight = False
                 self.kb = kb
-                self.live_of_cell = live_of_cell
-                self.set_status(f"● {kb.name} — {ev.LED_COUNT} LEDs", OK)
+                self.keys = keys
+                self.set_status(f"● {kb.name} — {len(keys)} LEDs", OK)
                 self._push(self.current_mask(), force=True)
             elif kind == "connect_failed":
                 self.connect_inflight = False
